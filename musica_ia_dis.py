@@ -1,54 +1,13 @@
-# =============================================================================
-#  musica_ia.py - Generatore di musica IA con ACE-Step 1.5
-#  Versione 1.4 - LTZ
-#  Un solo sorgente per Windows e Linux.
-#  (versione commentata: il codice è identico a quello in uso, cambiano solo i commenti)
-# =============================================================================
+# musica_ia.py - Generatore di musica IA con ACE-Step 1.5
+# Versione 1.4 - LTZ
+# Un solo sorgente per Windows e Linux.
 #
-#  COSA FA
-#  Genera brani musicali, anche con voce cantata, a partire da una descrizione dello
-#  stile e da un testo. Il lavoro vero lo fa ACE-Step 1.5, un modello open source
-#  (ACE Studio e StepFun). Questo programma è l'interfaccia: scarica i modelli,
-#  li carica nella scheda video, passa i parametri ad ACE-Step, salva i brani e
-#  mostra tutto quello che succede, con dati misurati.
-#
-#  COME È ORGANIZZATO (dall'alto verso il basso)
-#   1. Avvio: trova la cartella ACE-Step-1.5, controlla l'interprete Python o, se
-#      gira come eseguibile, prepara i percorsi delle librerie esterne.
-#   2. Costanti: repository dei modelli, lingue, metriche, note.
-#   3. Funzioni di servizio: formattazione, memoria (Windows: RAM + file di paging;
-#      Linux: RAM + swap), driver NVIDIA, voce di menu su Linux, scrittura WAV 16 bit.
-#   4. Classe Motore: lavora in un thread separato. Verifica e scarica i modelli,
-#      li carica a fasi, genera la musica. Comunica con la finestra SOLO tramite
-#      segnali Qt (messaggio, progresso, fase, caricato, generato).
-#   5. Classe Finestra: l'interfaccia Qt. Raccoglie i parametri, li manda al Motore
-#      con i segnali richiesta_carica e richiesta_genera, mostra registro, barra,
-#      memoria, tabella dei brani e lettore audio.
-#   6. main(): crea l'applicazione Qt e la finestra.
-#
-#  PERCHÉ DUE THREAD
-#  Caricare i modelli e generare richiede da secondi a minuti. Se lo facesse il
-#  thread dell'interfaccia, la finestra resterebbe bloccata ("non risponde").
-#  Il Motore vive quindi in un QThread proprio; i segnali Qt passano i dati tra i
-#  due thread in modo sicuro (connessione "in coda").
-#
-#  DOVE STANNO I FILE - WINDOWS
-#   Script di sviluppo:   C:\Musica\musica_ia.py   (Thonny, interprete di ACE-Step)
-#   Prodotto portabile:   C:\Musica\MusicaIA\  ->  MusicaIA.exe, _internal\,
-#                         ACE-Step-1.5\ (Python, librerie, modelli), Brani\
-#   Interprete per Thonny:
-#    C:\Musica\MusicaIA\ACE-Step-1.5\python_embeded\python.exe
-#   L'eseguibile si costruisce con costruisci_exe.py (PyInstaller).
-#
-#  DOVE STANNO I FILE - LINUX (Mint 22 e derivate di Debian/Ubuntu)
-#   Prodotto portabile:   MusicaIA/  ->  MusicaIA (lanciatore), musica_ia.pyc (bytecode),
-#                         ACE-Step-1.5/ (python/ portatile, librerie, modelli), Brani/
-#   Il lanciatore esegue musica_ia.pyc con MusicaIA/ACE-Step-1.5/python/bin/python3.
-#   Tutto si costruisce con costruisci_linux.py e si comprime con comprimi_linux.py.
-# =============================================================================
+# Windows, come script: da eseguire con il Python del pacchetto portatile
+#   MusicaIA\ACE-Step-1.5\python_embeded\python.exe
+# Windows, come eseguibile (PyInstaller): MusicaIA.exe usa le librerie della cartella ACE-Step-1.5
+# Linux: il lanciatore MusicaIA esegue musica_ia.pyc (bytecode) con il Python portatile
+#   MusicaIA/ACE-Step-1.5/python/bin/python3
 
-
-# Librerie standard di Python: disponibili sempre, sia nello script sia nell'eseguibile.
 import os
 import sys
 import time
@@ -61,8 +20,6 @@ import threading
 import traceback
 import subprocess
 
-# PyInstaller imposta sys.frozen = True dentro l'eseguibile: così il programma sa
-# se sta girando come script (Thonny) o come MusicaIA.exe, e si comporta di conseguenza.
 ESEGUIBILE = bool(getattr(sys, "frozen", False))
 WINDOWS = sys.platform == "win32"
 
@@ -83,25 +40,16 @@ def _cartella_base():
     return partenza
 
 
-# Tutti i percorsi del programma derivano da qui: nessun percorso assoluto scritto
-# nel codice, quindi la cartella del prodotto si può spostare su qualunque disco.
 CARTELLA_PROGRAMMA = _cartella_base()
 CARTELLA_ACESTEP = os.path.join(CARTELLA_PROGRAMMA, "ACE-Step-1.5")
 CARTELLA_MODELLI = os.path.join(CARTELLA_ACESTEP, "checkpoints")
 CARTELLA_BRANI = os.path.join(CARTELLA_PROGRAMMA, "Brani")
 
-# Il Python portatile con PyTorch, CUDA 12.8 e tutte le librerie (versione 3.11).
-# Windows: il Python "embeddable" del pacchetto di ACE-Step, con PyTorch 2.7.1. Il nome
-#   "embeded" con una sola d è quello scelto da chi ha preparato il pacchetto: va lasciato così.
-# Linux: python-build-standalone, con PyTorch 2.10, preparato da costruisci_linux.py.
+# Python portatile: python_embeded su Windows, python (python-build-standalone) su Linux
 CARTELLA_PYTHON = os.path.join(CARTELLA_ACESTEP, "python_embeded" if WINDOWS else "python")
 PYTHON_CORRETTO = os.path.join(CARTELLA_PYTHON, "python.exe" if WINDOWS else os.path.join("bin", "python3"))
 
 
-# Errori PRIMA che esista la finestra Qt (per esempio una libreria che non si carica):
-# non c'è ancora il registro, quindi si usa una finestra di messaggio del sistema
-# (Windows: MessageBoxW via ctypes; Linux: zenity) e si scrive lo stesso testo in
-# errore_avvio.txt.
 def _errore_avvio(testo):
     """Errore prima che Qt sia disponibile: finestra di sistema e file di testo."""
     try:
@@ -126,10 +74,6 @@ def _errore_avvio(testo):
     raise SystemExit(1)
 
 
-# Solo per MusicaIA.exe (Windows; su Linux non si usa PyInstaller). L'eseguibile contiene il nostro codice e la libreria standard,
-# ma NON PyTorch, Qt, ACE-Step e le altre librerie: queste vengono prese dalla cartella
-# ACE-Step-1.5, aggiungendo i percorsi giusti a sys.path. Funziona solo se l'eseguibile
-# è stato costruito con lo stesso Python 3.11 del pacchetto (stessa ABI dei file .pyd).
 def _prepara_eseguibile():
     """Nell'eseguibile: usa la libreria standard, le librerie e le DLL del Python di ACE-Step."""
     if sys.version_info[:2] != (3, 11):
@@ -166,11 +110,6 @@ def _prepara_eseguibile():
         pass
 
 
-# Solo per lo script (e su Linux per musica_ia.pyc): se si usa un altro Python (per
-# esempio quello di sistema), le librerie di ACE-Step non sono compatibili.
-# Windows: confronto la cartella di python.exe. Linux: l'eseguibile sta in python/bin,
-# quindi confronto la cartella di installazione (sys.prefix). Meglio
-# fermarsi subito con un messaggio chiaro che arrivare a un errore oscuro più avanti.
 def _controlla_interprete():
     """Il programma funziona solo con il Python del pacchetto di ACE-Step."""
     if WINDOWS:
@@ -195,32 +134,18 @@ def _controlla_interprete():
     raise SystemExit(1)
 
 
-# Punto di avvio vero e proprio: queste righe vengono eseguite appena il file
-# viene caricato, prima di importare le librerie pesanti.
 if ESEGUIBILE:
     _prepara_eseguibile()
 else:
     _controlla_interprete()
 
-# La cartella ACE-Step-1.5 contiene il pacchetto Python "acestep": la aggiungo al
-# percorso di ricerca dei moduli, così "import acestep..." funziona.
 if CARTELLA_ACESTEP not in sys.path:
     sys.path.insert(0, CARTELLA_ACESTEP)
 
-# types serve per sostituire un metodo di ACE-Step (vedi decodificatore in float32);
-# multiprocessing per freeze_support(), richiesto dagli eseguibili PyInstaller su Windows.
 import types
 import multiprocessing
 
 try:
-    # Librerie pesanti. Se una manca o non è compatibile, l'errore completo finisce
-    # in _errore_avvio() invece di far chiudere il programma senza spiegazioni.
-    #  numpy, soundfile ...... calcoli sui campioni audio, lettura e scrittura WAV/MP3
-    #  psutil ................ memoria RAM in uso
-    #  requests .............. download dei modelli da Hugging Face
-    #  sounddevice ........... riproduzione audio (PortAudio)
-    #  torch ................. PyTorch: scheda video, memoria video
-    #  PySide6 ............... Qt: tutta l'interfaccia grafica
     import numpy
     import psutil
     import requests
@@ -245,21 +170,12 @@ except Exception:
     _errore_avvio("Caricamento delle librerie non riuscito.\n\n" + _suggerimento +
                   f"Cartella di ACE-Step: {CARTELLA_ACESTEP}\n\n" + _dettaglio)
 
-# =============================================================================
-#  COSTANTI
-# =============================================================================
 VERSIONE = "1.4"
 
 # Repository Hugging Face
-# Repository Hugging Face da cui si scaricano i modelli.
-# Il repository principale contiene: decodificatore audio (vae), codificatore del testo
-# (Qwen3-Embedding-0.6B), modello Turbo e modello linguistico 1,7B. Il programma
-# scarica solo le cartelle che servono (CARTELLE_PRINCIPALI più il modello scelto).
 REPO_PRINCIPALE = "ACE-Step/Ace-Step1.5"          # VAE, codificatore del testo, modello Turbo
 CARTELLE_PRINCIPALI = ("vae/", "Qwen3-Embedding-0.6B/")
 # Modelli linguistici: repository e sottocartella (il 1,7B sta dentro il repository principale)
-# Il modello linguistico (LM) lo sceglie ACE-Step in base alla memoria video:
-# 0,6B per le schede da 8 GB come la 3070 Ti, 1,7B o 4B per schede più grandi.
 REPO_LM = {
     "acestep-5Hz-lm-0.6B": ("ACE-Step/acestep-5Hz-lm-0.6B", ""),
     "acestep-5Hz-lm-1.7B": (REPO_PRINCIPALE, "acestep-5Hz-lm-1.7B/"),
@@ -267,37 +183,25 @@ REPO_LM = {
 }
 
 # Modelli DiT: nome della cartella, descrizione, repository
-# I tre modelli musicali (DiT): stessa dimensione (~4,8 GB), addestramento diverso.
-#  Turbo ... distillato, 8 passi, veloce
-#  SFT ..... rifinito per la qualità, 50 passi
-#  Base .... modello di partenza, il più versatile (estrazione tracce, lego, completamento)
 MODELLI = [
     ("acestep-v15-turbo", "Turbo (veloce, 8 passi)", REPO_PRINCIPALE),
     ("acestep-v15-sft", "SFT (lento, qualità migliore)", "ACE-Step/acestep-v15-sft"),
     ("acestep-v15-base", "Base (lento, più vario)", "ACE-Step/acestep-v15-base"),
 ]
 
-# Parametri del download e del controllo di memoria.
-# Hugging Face limita ogni singola connessione a circa 2,2 MB/s: con 16 connessioni
-# parallele su intervalli di byte diversi dello stesso file la velocità si moltiplica.
 CONNESSIONI = 16                 # connessioni parallele per i file grandi
 SOGLIA_PARALLELO = 32 * 1024**2  # sotto questa dimensione: una sola connessione
 MARGINE_RUNTIME = 3.0 * 1024**3  # memoria impegnata stimata per PyTorch e CUDA
 
-# Lingua della voce: codice ISO passato ad ACE-Step, nome mostrato nella finestra.
-# "unknown" = lascia decidere al modello linguistico (se attivo).
 LINGUE = [
     ("unknown", "Automatica"), ("it", "Italiano"), ("en", "Inglese"), ("es", "Spagnolo"),
     ("fr", "Francese"), ("de", "Tedesco"), ("pt", "Portoghese"), ("ru", "Russo"),
     ("ja", "Giapponese"), ("ko", "Coreano"), ("zh", "Cinese"),
 ]
 
-# Metrica: ACE-Step accetta solo 2, 3, 4 (quarti) e 6 (ottavi). "" = automatica.
 METRICHE = [("", "Automatica"), ("2", "2/4"), ("3", "3/4"), ("4", "4/4"), ("6", "6/8")]
 TESTO_METRICA = {"2": "2/4", "3": "3/4", "4": "4/4", "6": "6/8"}
 
-# Nomi delle note: ACE-Step usa la notazione inglese ("C# minor"),
-# la finestra mostra quella italiana ("Do# minore").
 NOTE = [("C", "Do"), ("C#", "Do#"), ("D", "Re"), ("D#", "Re#"), ("E", "Mi"), ("F", "Fa"),
         ("F#", "Fa#"), ("G", "Sol"), ("G#", "Sol#"), ("A", "La"), ("A#", "La#"), ("B", "Si")]
 
@@ -305,9 +209,6 @@ NOTE = [("C", "Do"), ("C#", "Do#"), ("D", "Re"), ("D#", "Re#"), ("E", "Mi"), ("F
 # ---------------------------------------------------------------------------
 # Funzioni di servizio
 # ---------------------------------------------------------------------------
-# =============================================================================
-#  FUNZIONI DI SERVIZIO
-# =============================================================================
 def testo_tonalita(chiave):
     """Converte 'C# minor' in 'Do# minore'."""
     if not chiave:
@@ -333,9 +234,6 @@ def mb(byte):
     return f"{byte / 1024**2:.1f} MB"
 
 
-# Alcuni messaggi di ACE-Step contengono emoji scritte in UTF-8 ma lette come
-# Windows-1252: compaiono come "âŒ". Questa funzione ricostruisce i byte originali
-# e li rilegge correttamente in UTF-8. Se non ci riesce, restituisce il testo com'è.
 def ripara_testo(testo):
     """Ripara il testo UTF-8 letto come cp1252 (es. 'âŒ' al posto di un simbolo)."""
     if "â" not in testo and "Ã" not in testo:
@@ -352,13 +250,6 @@ def ripara_testo(testo):
         return testo
 
 
-# Conversione da float32 a PCM 16 bit con dither TPDF.
-#  - Il tensore di ACE-Step è [canali, campioni] in float, fondo scala ±1.
-#  - Dither TPDF = differenza di due rumori uniformi: distribuzione triangolare ±1 LSB.
-#    Rende l'errore di quantizzazione un rumore bianco (circa -96 dBFS) scorrelato
-#    dal segnale, invece di una distorsione legata al segnale stesso.
-#  - Restituisce il picco (per il registro) e quanti campioni sono stati tagliati.
-#  Misura di verifica fatta su un sinusoide: errore totale -96,3 dBFS, il valore teorico.
 def scrivi_pcm16(percorso, tensore, sr):
     """Scrive l'audio float32 [canali, campioni] in WAV PCM 16 bit con dither TPDF (±1 LSB)."""
     dati = tensore.detach().float().cpu().numpy().T.astype(numpy.float64)   # [campioni, canali]
@@ -372,10 +263,6 @@ def scrivi_pcm16(percorso, tensore, sr):
     return picco, tagliati
 
 
-# MEMORIA DISPONIBILE PER IL PROGRAMMA
-# Windows: struttura per GlobalMemoryStatusEx (kernel32).
-#  ullTotalPageFile / ullAvailPageFile = memoria IMPEGNABILE (RAM + file di paging):
-#  è il limite che, superato, produce l'errore 1455 "file di paging troppo piccolo".
 class _MEMORYSTATUSEX(ctypes.Structure):
     _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
                 ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
@@ -384,7 +271,6 @@ class _MEMORYSTATUSEX(ctypes.Structure):
                 ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
 
 
-# Linux: /proc/meminfo dà i valori in kB; li converto in byte.
 def _meminfo_linux():
     """Valori di /proc/meminfo in byte."""
     valori = {}
@@ -417,13 +303,9 @@ def memoria_impegnabile():
         return 0, 0
 
 
-# Nome della memoria controllata, usato nel registro e nei messaggi di errore
 NOME_MEMORIA = "memoria impegnabile (RAM + file di paging)" if WINDOWS else "RAM + swap"
 
 
-# Una riga con VRAM (da PyTorch), RAM in uso (da psutil) e memoria impegnata (Windows)
-# oppure RAM + swap (Linux).
-# È la riga mostrata in fondo alla finestra e ripetuta nel registro prima e dopo ogni fase.
 def stato_memoria():
     """Riga di testo con VRAM, RAM in uso e memoria impegnata (Windows) o RAM + swap (Linux)."""
     try:
@@ -438,8 +320,6 @@ def stato_memoria():
     return f"{vram} | RAM in uso {gb(ram.used)} / {gb(ram.total)} | {impegnata}"
 
 
-# Versione del driver NVIDIA, scritta nel registro all'avvio. Su Windows CREATE_NO_WINDOW
-# evita che si apra per un attimo una finestra di console.
 def driver_nvidia():
     """Versione del driver NVIDIA letta con nvidia-smi (stringa vuota se non disponibile)."""
     try:
@@ -451,7 +331,6 @@ def driver_nvidia():
         return ""
 
 
-# Solo Linux: la voce "Generatore di musica IA" nel menu di Mint (Audio e video).
 def voce_menu_linux():
     """Linux: crea o aggiorna la voce del programma nel menu (~/.local/share/applications).
 
@@ -490,18 +369,6 @@ def voce_menu_linux():
 # Motore: verifica e scarica i modelli, li carica e genera la musica.
 # Lavora in un thread separato, così la finestra resta reattiva.
 # ---------------------------------------------------------------------------
-# =============================================================================
-#  MOTORE
-#  Vive nel thread di lavoro. Ogni metodo marcato @Slot viene chiamato dalla finestra
-#  tramite un segnale e gira in questo thread, non in quello dell'interfaccia.
-#  Segnali verso la finestra:
-#   messaggio(str) ............. una riga per il registro
-#   progresso(int, str) ........ avanzamento in millesimi (0-1000) e testo di stato
-#   fase(str) .................. inizio di una fase di durata sconosciuta ("" = finita);
-#                                la finestra mostra da quanti secondi è in corso
-#   caricato(bool, str, dict) .. fine caricamento: riuscito?, errore, informazioni
-#   generato(bool, str, list) .. fine generazione: riuscita?, messaggio, brani salvati
-# =============================================================================
 class Motore(QObject):
     messaggio = Signal(str)
     progresso = Signal(int, str)          # permille (0-1000) e testo di stato
@@ -511,10 +378,6 @@ class Motore(QObject):
 
     def __init__(self):
         super().__init__()
-        # dit = gestore del modello musicale di ACE-Step (AceStepHandler)
-        # llm = gestore del modello linguistico (LLMHandler); lm_pronto dice se è caricato
-        # gpu = configurazione scelta da ACE-Step in base alla memoria video (fascia, limiti)
-        # annulla = evento per interrompere i download quando si chiude la finestra
         self.dit = None
         self.llm = None
         self.lm_pronto = False
@@ -534,9 +397,6 @@ class Motore(QObject):
     # ------------------------------------------------------------------
     # Elenco dei file necessari, con dimensione e SHA-256 da Hugging Face
     # ------------------------------------------------------------------
-    # Chiede a Hugging Face l'elenco dei file necessari, con dimensione e SHA-256
-    # (per i file grandi, salvati con Git LFS). Ogni voce dice: da quale repository,
-    # quale file, dove salvarlo in checkpoints, quanto è grande, quale impronta deve avere.
     def _elenco_file(self, modello, nome_lm):
         from huggingface_hub import HfApi
         api = HfApi()
@@ -578,10 +438,6 @@ class Motore(QObject):
     # ------------------------------------------------------------------
     # Download di un file, con connessioni parallele a intervalli di byte
     # ------------------------------------------------------------------
-    # Il link di Hugging Face rimanda (redirect) a un indirizzo firmato su un server di
-    # distribuzione. Una richiesta di 1 byte (Range: bytes=0-0) dà l'indirizzo finale e
-    # dice se il server accetta gli intervalli di byte (risposta 206): senza intervalli
-    # non si può scaricare in parallelo.
     def _risolvi_url(self, repo, percorso):
         from huggingface_hub import hf_hub_url
         from huggingface_hub.utils import build_hf_headers
@@ -594,14 +450,6 @@ class Motore(QObject):
             raise RuntimeError(f"Hugging Face ha risposto {codice} per {percorso}")
         return finale, (codice == 206)
 
-    # Download di un file con N connessioni parallele.
-    #  1. Crea il file .parziale già della dimensione finale (truncate).
-    #  2. Divide il file in N intervalli; ogni thread scarica il suo e scrive alla sua
-    #     posizione (seek) nello stesso file.
-    #  3. Il ciclo principale, ogni 0,25 s, calcola velocità (media mobile su 3 s),
-    #     tempo residuo e totale, e manda tutto alla finestra.
-    #  4. Alla fine controlla la dimensione, verifica SHA-256, e solo allora rinomina
-    #     .parziale nel nome definitivo: un file a metà non viene mai scambiato per buono.
     def _scarica_file(self, voce, n, totale_file, gia_fatti, totale_byte):
         dest = os.path.join(CARTELLA_MODELLI, voce["dest"].replace("/", os.sep))
         parziale = dest + ".parziale"
@@ -620,9 +468,6 @@ class Motore(QObject):
         stato = {"url": url, "fatti": 0, "errore": None}
         blocco_stato = threading.Lock()
 
-        # Lavoro di un singolo thread: scarica da "inizio" a "fine".
-        # Se la connessione cade riprende dal byte a cui era arrivato (fino a 5 tentativi).
-        # Se l'indirizzo firmato scade (HTTP 403) ne chiede uno nuovo.
         def segmento(inizio, fine):
             pos = inizio
             tentativi = 0
@@ -673,7 +518,6 @@ class Motore(QObject):
         for t in thread:
             t.start()
 
-        # Misura della velocità: coppie (istante, byte scaricati) degli ultimi 3 secondi.
         campioni = [(t0, 0)]
         prossimo_log = 0.25
         while any(t.is_alive() for t in thread):
@@ -710,8 +554,6 @@ class Motore(QObject):
             self._verifica_sha(parziale, voce, n, totale_file)
         os.replace(parziale, dest)
 
-    # Calcola lo SHA-256 del file scaricato a blocchi da 16 MB e lo confronta con quello
-    # dichiarato da Hugging Face. Se non coincide il file viene cancellato.
     def _verifica_sha(self, percorso, voce, n, totale_file):
         dimensione = voce["dimensione"]
         h = hashlib.sha256()
@@ -732,9 +574,6 @@ class Motore(QObject):
             raise RuntimeError(f"SHA-256 di {voce['dest']} non corrisponde: file scartato.")
         self.log(f"   SHA-256 verificato in {time.time() - t0:.1f} s")
 
-    # Confronta l'elenco con i file già presenti (stesso nome e stessa dimensione) e
-    # scarica solo quelli mancanti, uno alla volta. Se Hugging Face non risponde (niente
-    # rete) prosegue con i file presenti, segnalandolo nel registro.
     def _prepara_file(self, modello, nome_lm):
         try:
             elenco = self._elenco_file(modello, nome_lm)
@@ -767,9 +606,6 @@ class Motore(QObject):
     # ------------------------------------------------------------------
     # Fasi del caricamento: avvolgo le funzioni che caricano i pesi
     # ------------------------------------------------------------------
-    # Fasi del caricamento. ACE-Step non comunica a che punto è dentro una fase, ma
-    # le fasi sono note: pesi del modello, decodificatore audio, codificatore del testo,
-    # modello linguistico. Per ognuna si registrano durata e memoria prima e dopo.
     def _inizio_fase(self, descrizione):
         self._fase_n += 1
         self._fase_t0 = time.time()
@@ -787,9 +623,6 @@ class Motore(QObject):
         self.progresso.emit(int(min(self._fase_n, self._fasi_tot) / self._fasi_tot * 1000),
                             f"Caricamento, fase {self._fase_n} di {self._fasi_tot} completata")
 
-    # Restituisce un "involucro" della classe indicata: si comporta come l'originale, ma
-    # quando ACE-Step chiama from_pretrained() (cioè carica dei pesi dal disco) segnala
-    # inizio e fine della fase. Così si vedono le fasi senza modificare il codice di ACE-Step.
     def _sorveglia(self, classe, descrizione):
         motore = self
 
@@ -805,15 +638,6 @@ class Motore(QObject):
         return Sorvegliato()
 
     # ------------------------------------------------------------------
-    # CARICAMENTO DI UN MODELLO (chiamato dalla finestra, gira nel thread di lavoro)
-    #  0. Configurazione: ACE-Step sceglie la fascia in base alla memoria video e decide
-    #     offload in RAM, quantizzazione INT8, compilazione e modello linguistico.
-    #  1. File: verifica ed eventuale download.
-    #  2. Memoria: se non c'è abbastanza memoria (Windows: RAM + file di paging, Linux:
-    #     RAM + swap), si ferma qui con i numeri, invece di cadere a metà (su Windows
-    #     con l'errore 1455).
-    #  3. Caricamento a fasi del modello musicale (initialize_service di ACE-Step).
-    #  4. Modello linguistico, una sola volta: resta in memoria anche se si cambia modello.
     @Slot(str)
     def carica(self, modello):
         try:
@@ -861,8 +685,6 @@ class Motore(QObject):
                          "3,7 GB di un modello che su questa scheda non usa.")
 
             # 2. Controllo della memoria impegnabile prima di caricare
-            # Al primo caricamento vanno in memoria tutti i pesi più circa 3 GB di PyTorch e CUDA;
-            # ai cambi di modello successivi solo i pesi del nuovo modello musicale.
             primo_caricamento = self.dit is None or getattr(self.dit, "vae", None) is None
             if elenco is not None:
                 if primo_caricamento:
@@ -898,10 +720,6 @@ class Motore(QObject):
             fasi_testo = 1 if primo_caricamento else 0     # codificatore del testo
             self._fasi_tot = fasi_dit + fasi_testo + (1 if nome_lm else 0)
             if self.dit is None:
-                # Il gestore di ACE-Step si crea una volta sola. Subito dopo sostituisco il metodo che
-                # sceglie il tipo numerico del decodificatore audio: ACE-Step userebbe bfloat16, che dà
-                # ai campioni solo 8 bit di mantissa (misurato: 4.198 valori distinti in 30 secondi).
-                # Con float32 i campioni escono a piena precisione e la conversione a 16 bit ha senso.
                 self.dit = AceStepHandler()
                 # Decodificatore audio sempre in float32 (ACE-Step usa bfloat16 sulla scheda video,
                 # che dà solo 8 bit di mantissa ai campioni audio)
@@ -910,8 +728,6 @@ class Motore(QObject):
             flash = self.dit.is_flash_attention_available("cuda")
             self.log(f"Flash-attention: {'disponibile' if flash else 'non disponibile, uso SDPA'}")
 
-            # Installo gli involucri che segnalano le fasi, chiamo ACE-Step, e nel blocco finally
-            # rimetto SEMPRE le classi originali, anche in caso di errore.
             originali = (modulo_handler.AutoModel, modulo_handler.AutoencoderOobleck)
             modulo_handler.AutoModel = self._sorveglia(originali[0], "pesi")
             modulo_handler.AutoencoderOobleck = self._sorveglia(originali[1], "decodificatore audio")
@@ -968,8 +784,6 @@ class Motore(QObject):
             self.caricato.emit(False, ripara_testo(traceback.format_exc()), {})
 
     # ------------------------------------------------------------------
-    # Funzione passata ad ACE-Step come "progress": ACE-Step la chiama con una frazione
-    # 0-1 e una descrizione. Ogni nuova descrizione va nel registro con il tempo trascorso.
     def _progresso_generazione(self, valore, desc=None, *args, **kwargs):
         try:
             frazione = max(0.0, min(1.0, float(valore)))
@@ -984,12 +798,6 @@ class Motore(QObject):
                             f"Generazione {frazione * 100:.0f} %  |  {descrizione}  |  "
                             f"{adesso - self._gen_t0:.0f} s trascorsi")
 
-    # GENERAZIONE (chiamata dalla finestra con il dizionario p dei parametri)
-    #  - Testo vuoto  -> brano strumentale ("[Instrumental]").
-    #  - Modello linguistico spento -> anche use_cot_* = False: ACE-Step non riscrive lo
-    #    stile e non stima BPM/tonalità/lingua, il modello musicale riceve lo stile così com'è.
-    #  - Seme -1 -> casuale; altrimenti seme, seme+1, ... per le varie versioni.
-    #  - save_dir=None: ACE-Step non salva niente, il WAV lo scrive il programma in PCM 16 bit.
     @Slot(dict)
     def genera(self, p):
         try:
@@ -1043,8 +851,6 @@ class Motore(QObject):
                 self.generato.emit(False, ripara_testo(str(risultato.error or risultato.status_message)), [])
                 return
 
-            # Valori decisi dal modello linguistico (BPM, tonalità, metrica, durata, lingua) e
-            # stile riscritto: vanno nel registro e nel file .txt del brano.
             meta = risultato.extra_outputs.get("lm_metadata") or {}
             if not isinstance(meta, dict):
                 meta = {}
@@ -1063,8 +869,6 @@ class Motore(QObject):
             for chiave, valore in tempi.items():
                 self.log(f"   tempo {chiave}: {valore:.2f} s")
 
-            # Salvataggio: un WAV per ogni versione, nome = data_ora_vN.wav, più il file .txt
-            # con tutti i parametri (per poter rigenerare lo stesso brano).
             orario = datetime.datetime.now()
             brani = []
             for i, audio in enumerate(risultato.audios, start=1):
@@ -1107,8 +911,6 @@ class Motore(QObject):
         except Exception:
             self.generato.emit(False, ripara_testo(traceback.format_exc()), [])
 
-    # File .txt accanto al WAV: formato, tempi, parametri impostati, risultato, valori del
-    # modello linguistico, stile e testo originali.
     @staticmethod
     def _scrivi_scheda(brano):
         """Salva accanto al WAV un file di testo con i parametri usati."""
@@ -1159,17 +961,6 @@ class Motore(QObject):
 # ---------------------------------------------------------------------------
 # Finestra principale
 # ---------------------------------------------------------------------------
-# =============================================================================
-#  FINESTRA
-#  Gira nel thread principale (quello di Qt). Non fa mai lavoro pesante: raccoglie i
-#  parametri, li manda al Motore con i segnali e aggiorna l'interfaccia quando il
-#  Motore risponde.
-#  Segnali verso il Motore:
-#   richiesta_carica(str) ... nome del modello da caricare
-#   richiesta_genera(dict) .. parametri della generazione
-#  nuovo_messaggio(str) porta nel registro i messaggi di ACE-Step (libreria loguru),
-#  che possono arrivare da qualunque thread.
-# =============================================================================
 class Finestra(QMainWindow):
     richiesta_carica = Signal(str)
     richiesta_genera = Signal(dict)
@@ -1189,8 +980,6 @@ class Finestra(QMainWindow):
         self._crea_interfaccia()
 
         # Thread del motore
-        # Creazione del thread di lavoro: il Motore viene "spostato" nel QThread, così i suoi
-        # slot girano lì. Poi si collegano i segnali nei due sensi e si avvia il thread.
         self.thread_motore = QThread()
         self.motore = Motore()
         self.motore.moveToThread(self.thread_motore)
@@ -1206,8 +995,6 @@ class Finestra(QMainWindow):
 
         # I messaggi di ACE-Step (loguru) finiscono nel registro della finestra
         try:
-            # ACE-Step scrive i suoi messaggi con loguru: aggiungo una destinazione che li manda
-            # nel registro della finestra, preceduti da "[ACE-Step]".
             from loguru import logger
             logger.add(lambda m: self.nuovo_messaggio.emit("   [ACE-Step] " + str(m).rstrip()),
                        level="INFO", format="{message}")
@@ -1215,9 +1002,6 @@ class Finestra(QMainWindow):
             pass
 
         # Lettore audio (sounddevice)
-        # Lettore audio con sounddevice (PySide6-Essentials non contiene il modulo audio di Qt).
-        # Il brano si carica tutto in memoria; la posizione si calcola dal tempo trascorso
-        # dall'avvio della riproduzione (time.monotonic).
         self.audio_dati = None
         self.audio_sr = 48000
         self.audio_inizio = 0.0
@@ -1227,8 +1011,6 @@ class Finestra(QMainWindow):
         self.timer_lettore.start(100)
 
         # Indicatore di memoria e cronometro delle fasi
-        # Ogni 0,5 s aggiorna la riga della memoria e, durante una fase di durata sconosciuta,
-        # i secondi trascorsi.
         self.timer_memoria = QTimer(self)
         self.timer_memoria.timeout.connect(self.aggiorna_memoria)
         self.timer_memoria.start(500)
@@ -1260,7 +1042,6 @@ class Finestra(QMainWindow):
         self.scrivi_log(f"Modelli in: {CARTELLA_MODELLI}")
         self.scrivi_log(f"Brani in:   {CARTELLA_BRANI}")
         self.scrivi_log(f"Memoria all'avvio: {stato_memoria()}")
-        # All'avvio carica subito il modello Turbo (il primo dell'elenco).
         QTimer.singleShot(200, lambda: self.carica_modello(MODELLI[0][0]))
 
     # ---------------- costruzione interfaccia ----------------
@@ -1270,20 +1051,6 @@ class Finestra(QMainWindow):
         azione.triggered.connect(self.informazioni)
         menu.addAction(azione)
 
-    # Disposizione della finestra:
-    #  +-----------------------------------+---------------------------------------+
-    #  | Modello                           | Tabella dei brani della sessione      |
-    #  | Stile                             | Ascolta / Stop / Salva / Riusa / ...  |
-    #  | Testo cantato                     | Cursore di posizione e tempo          |
-    #  | Parametri (lingua, durata, BPM,   | Registro dettagliato                  |
-    #  |   tonalità, passi, seme, versioni,|                                       |
-    #  |   metrica, modello linguistico)   |                                       |
-    #  | [GENERA]                          |                                       |
-    #  +-----------------------------------+---------------------------------------+
-    #  | Barra di avanzamento (percentuale)                                        |
-    #  | Riga di stato (cosa sta succedendo, con i dati)                            |
-    #  | Riga della memoria (VRAM, RAM, impegnata)                                  |
-    #  +---------------------------------------------------------------------------+
     def _crea_interfaccia(self):
         centrale = QWidget()
         self.setCentralWidget(centrale)
@@ -1297,8 +1064,6 @@ class Finestra(QMainWindow):
 
         riga_modello = QHBoxLayout()
         riga_modello.addWidget(QLabel("Modello:"))
-        # Un solo campo per il modello: mostra quello in uso; se lo cambi, il modello nuovo
-        # viene caricato subito. Se il caricamento fallisce, torna a mostrare quello di prima.
         self.combo_modello = QComboBox()
         for nome, descrizione, _ in MODELLI:
             self.combo_modello.addItem(descrizione, nome)
@@ -1324,8 +1089,6 @@ class Finestra(QMainWindow):
         self.combo_lingua = QComboBox()
         for codice, nome in LINGUE:
             self.combo_lingua.addItem(nome, codice)
-        # Campi numerici: il valore minimo di ciascuno ha un testo speciale
-        # ("Automatica", "Automatico", "Casuale") che significa "decide il modello".
         self.spin_durata = QSpinBox()
         self.spin_durata.setRange(0, 480)
         self.spin_durata.setSingleStep(5)
@@ -1391,7 +1154,6 @@ class Finestra(QMainWindow):
         principale.addLayout(destra, 6)
 
         destra.addWidget(QLabel("Brani generati in questa sessione:"))
-        # Tabella dei brani: una riga per brano; doppio clic = ascolta.
         self.tabella = QTableWidget(0, 8)
         self.tabella.setHorizontalHeaderLabels(["Ora", "Modello", "Durata", "Seme", "BPM", "Metrica",
                                                 "Tonalità", "Stile"])
@@ -1445,8 +1207,6 @@ class Finestra(QMainWindow):
         destra.addWidget(self.registro, 3)
 
         # ---- in basso, a tutta larghezza: stato ----
-        # Barra in millesimi (0-1000) per avere la percentuale con un decimale. Lo stile Fusion
-        # (impostato in main) garantisce che il testo sia sempre visibile sulla barra.
         self.barra = QProgressBar()
         self.barra.setRange(0, 1000)
         self.barra.setValue(0)
@@ -1467,8 +1227,6 @@ class Finestra(QMainWindow):
         self.selezione_cambiata()
 
     # ---------------- stato dei comandi ----------------
-    # Durante caricamento e generazione i comandi che avvierebbero altro lavoro sono
-    # disabilitati: il Motore fa una cosa alla volta.
     def abilita_comandi(self, attivi):
         self.pulsante_genera.setEnabled(attivi)
         self.combo_modello.setEnabled(attivi)
@@ -1485,7 +1243,6 @@ class Finestra(QMainWindow):
         return self.brani[righe[0].row()]
 
     # ---------------- stato e avanzamento ----------------
-    # Ricevuto dal Motore: aggiorna barra e riga di stato.
     @Slot(int, str)
     def aggiorna_progresso(self, permille, testo):
         self.barra.setValue(permille)
@@ -1510,8 +1267,6 @@ class Finestra(QMainWindow):
         self.scrivi_log(f"=== Preparazione del modello {nome} ===")
         self.richiesta_carica.emit(nome)
 
-    # Ricevuto dal Motore a fine caricamento. Imposta i limiti dei campi in base al
-    # modello e alla scheda: passi (Turbo 1-20, altri 1-200), durata e versioni massime.
     @Slot(bool, str, dict)
     def fine_caricamento(self, ok, errore, info):
         self.occupato = False
@@ -1548,8 +1303,6 @@ class Finestra(QMainWindow):
                 return
 
     # ---------------- generazione ----------------
-    # Pulsante GENERA: controlla i campi, costruisce il dizionario dei parametri e lo
-    # manda al Motore. Limiti dei campi da ACE-Step: stile 512 caratteri, testo 4096.
     def genera(self):
         stile = self.campo_stile.toPlainText().strip()
         if not stile:
@@ -1584,8 +1337,6 @@ class Finestra(QMainWindow):
         self.scrivi_log("=== Generazione ===")
         self.richiesta_genera.emit(p)
 
-    # Ricevuto dal Motore a fine generazione: aggiunge i brani alla tabella e seleziona
-    # il primo, pronto per l'ascolto.
     @Slot(bool, str, list)
     def fine_generazione(self, ok, messaggio, brani):
         self.occupato = False
@@ -1626,7 +1377,6 @@ class Finestra(QMainWindow):
         self.scrivi_log(f"Salvato: {brano['file']} ({formato_secondi(brano['durata'])}, seme {brano['seme']})")
 
     # ---------------- ascolto e salvataggio ----------------
-    # LETTORE AUDIO
     def ascolta(self):
         brano = self.brano_selezionato()
         if brano is None:
@@ -1676,8 +1426,6 @@ class Finestra(QMainWindow):
             self.cursore.setValue(int(posizione * 1000))
         self.etichetta_tempo.setText(f"{formato_secondi(posizione)} / {formato_secondi(totale)}")
 
-    # Esportazione: WAV = copia esatta del file (già PCM 16 bit); MP3 = conversione con
-    # soundfile (libsndfile), senza programmi esterni.
     def salva_come(self):
         brano = self.brano_selezionato()
         if brano is None:
@@ -1701,8 +1449,6 @@ class Finestra(QMainWindow):
         except Exception as e:
             QMessageBox.critical(self, "Errore", f"Salvataggio non riuscito:\n{e}")
 
-    # Rimette nei campi tutti i parametri del brano selezionato, seme compreso: serve per
-    # rigenerare lo stesso brano o fare piccole variazioni.
     def riusa_parametri(self):
         brano = self.brano_selezionato()
         if brano is None:
@@ -1732,8 +1478,6 @@ class Finestra(QMainWindow):
         QDesktopServices.openUrl(QUrl.fromLocalFile(CARTELLA_BRANI))
 
     # ---------------- varie ----------------
-    # Registro: ogni riga con l'ora al secondo; i testi con caratteri rovinati vengono
-    # riparati; i testi su più righe diventano più righe, ciascuna con l'ora.
     @Slot(str)
     def scrivi_log(self, testo):
         ora = datetime.datetime.now().strftime("%H:%M:%S")
@@ -1754,8 +1498,6 @@ class Finestra(QMainWindow):
                           f"Cartella dei modelli: {CARTELLA_MODELLI}\n"
                           f"Cartella dei brani: {CARTELLA_BRANI}")
 
-    # Chiusura: se c'è lavoro in corso chiede conferma, poi ferma i download (evento
-    # annulla), la riproduzione e il thread di lavoro.
     def closeEvent(self, evento):
         if self.occupato:
             risposta = QMessageBox.question(
@@ -1771,12 +1513,6 @@ class Finestra(QMainWindow):
         evento.accept()
 
 
-# =============================================================================
-#  AVVIO DELL'APPLICAZIONE
-#  freeze_support(): necessario negli eseguibili PyInstaller su Windows.
-#  QApplication.instance(): riusa l'applicazione se esiste già (succede in Thonny).
-#  Carattere a 11 punti per la leggibilità sul monitor 4K.
-# =============================================================================
 def main():
     multiprocessing.freeze_support()
     app = QApplication.instance() or QApplication(sys.argv)
