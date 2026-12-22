@@ -1,6 +1,7 @@
 # =============================================================================
 #  musica_ia.py - Generatore di musica IA con ACE-Step 1.5
-#  Versione 1.3 - LTZ
+#  Versione 1.4 - LTZ
+#  Un solo sorgente per Windows e Linux.
 #  (versione commentata: il codice è identico a quello in uso, cambiano solo i commenti)
 # =============================================================================
 #
@@ -15,7 +16,8 @@
 #   1. Avvio: trova la cartella ACE-Step-1.5, controlla l'interprete Python o, se
 #      gira come eseguibile, prepara i percorsi delle librerie esterne.
 #   2. Costanti: repository dei modelli, lingue, metriche, note.
-#   3. Funzioni di servizio: formattazione, memoria di Windows, scrittura WAV 16 bit.
+#   3. Funzioni di servizio: formattazione, memoria (Windows: RAM + file di paging;
+#      Linux: RAM + swap), driver NVIDIA, voce di menu su Linux, scrittura WAV 16 bit.
 #   4. Classe Motore: lavora in un thread separato. Verifica e scarica i modelli,
 #      li carica a fasi, genera la musica. Comunica con la finestra SOLO tramite
 #      segnali Qt (messaggio, progresso, fase, caricato, generato).
@@ -30,13 +32,19 @@
 #  Il Motore vive quindi in un QThread proprio; i segnali Qt passano i dati tra i
 #  due thread in modo sicuro (connessione "in coda").
 #
-#  DOVE STANNO I FILE
+#  DOVE STANNO I FILE - WINDOWS
 #   Script di sviluppo:   C:\Musica\musica_ia.py   (Thonny, interprete di ACE-Step)
 #   Prodotto portabile:   C:\Musica\MusicaIA\  ->  MusicaIA.exe, _internal\,
 #                         ACE-Step-1.5\ (Python, librerie, modelli), Brani\
+#   Interprete per Thonny:
+#    C:\Musica\MusicaIA\ACE-Step-1.5\python_embeded\python.exe
+#   L'eseguibile si costruisce con costruisci_exe.py (PyInstaller).
 #
-#  Interprete per Thonny:
-#   C:\Musica\MusicaIA\ACE-Step-1.5\python_embeded\python.exe
+#  DOVE STANNO I FILE - LINUX (Mint 22 e derivate di Debian/Ubuntu)
+#   Prodotto portabile:   MusicaIA/  ->  MusicaIA (lanciatore), musica_ia.pyc (bytecode),
+#                         ACE-Step-1.5/ (python/ portatile, librerie, modelli), Brani/
+#   Il lanciatore esegue musica_ia.pyc con MusicaIA/ACE-Step-1.5/python/bin/python3.
+#   Tutto si costruisce con costruisci_linux.py e si comprime con comprimi_linux.py.
 # =============================================================================
 
 
@@ -48,12 +56,15 @@ import ctypes
 import shutil
 import hashlib
 import datetime
+import platform
 import threading
 import traceback
+import subprocess
 
 # PyInstaller imposta sys.frozen = True dentro l'eseguibile: così il programma sa
 # se sta girando come script (Thonny) o come MusicaIA.exe, e si comporta di conseguenza.
 ESEGUIBILE = bool(getattr(sys, "frozen", False))
+WINDOWS = sys.platform == "win32"
 
 
 def _cartella_base():
@@ -79,31 +90,43 @@ CARTELLA_ACESTEP = os.path.join(CARTELLA_PROGRAMMA, "ACE-Step-1.5")
 CARTELLA_MODELLI = os.path.join(CARTELLA_ACESTEP, "checkpoints")
 CARTELLA_BRANI = os.path.join(CARTELLA_PROGRAMMA, "Brani")
 
-# Il Python "embeddable" del pacchetto di ACE-Step (versione 3.11), con PyTorch 2.7.1,
-# CUDA 12.8 e tutte le librerie. Il nome "embeded" con una sola d è quello scelto da
-# chi ha preparato il pacchetto: va lasciato così.
-CARTELLA_PYTHON = os.path.join(CARTELLA_ACESTEP, "python_embeded")
+# Il Python portatile con PyTorch, CUDA 12.8 e tutte le librerie (versione 3.11).
+# Windows: il Python "embeddable" del pacchetto di ACE-Step, con PyTorch 2.7.1. Il nome
+#   "embeded" con una sola d è quello scelto da chi ha preparato il pacchetto: va lasciato così.
+# Linux: python-build-standalone, con PyTorch 2.10, preparato da costruisci_linux.py.
+CARTELLA_PYTHON = os.path.join(CARTELLA_ACESTEP, "python_embeded" if WINDOWS else "python")
+PYTHON_CORRETTO = os.path.join(CARTELLA_PYTHON, "python.exe" if WINDOWS else os.path.join("bin", "python3"))
 
 
 # Errori PRIMA che esista la finestra Qt (per esempio una libreria che non si carica):
-# non c'è ancora il registro, quindi si usa una finestra di messaggio di Windows
-# (MessageBoxW, via ctypes) e si scrive lo stesso testo in errore_avvio.txt.
+# non c'è ancora il registro, quindi si usa una finestra di messaggio del sistema
+# (Windows: MessageBoxW via ctypes; Linux: zenity) e si scrive lo stesso testo in
+# errore_avvio.txt.
 def _errore_avvio(testo):
-    """Errore prima che Qt sia disponibile: finestra di Windows e file di testo."""
+    """Errore prima che Qt sia disponibile: finestra di sistema e file di testo."""
     try:
         with open(os.path.join(CARTELLA_PROGRAMMA, "errore_avvio.txt"), "w", encoding="utf-8") as f:
             f.write(testo)
     except Exception:
         pass
     print(testo)
-    try:
-        ctypes.windll.user32.MessageBoxW(None, testo[-3000:], "Generatore di musica IA - errore di avvio", 0x10)
-    except Exception:
-        pass
+    titolo = "Generatore di musica IA - errore di avvio"
+    if WINDOWS:
+        try:
+            ctypes.windll.user32.MessageBoxW(None, testo[-3000:], titolo, 0x10)
+        except Exception:
+            pass
+    else:
+        # zenity è presente in Linux Mint; se manca resta il file errore_avvio.txt
+        try:
+            subprocess.run(["zenity", "--error", "--no-markup", "--width=900", "--title", titolo,
+                            "--text", testo[-3000:]], timeout=3600)
+        except Exception:
+            pass
     raise SystemExit(1)
 
 
-# Solo per MusicaIA.exe. L'eseguibile contiene il nostro codice e la libreria standard,
+# Solo per MusicaIA.exe (Windows; su Linux non si usa PyInstaller). L'eseguibile contiene il nostro codice e la libreria standard,
 # ma NON PyTorch, Qt, ACE-Step e le altre librerie: queste vengono prese dalla cartella
 # ACE-Step-1.5, aggiungendo i percorsi giusti a sys.path. Funziona solo se l'eseguibile
 # è stato costruito con lo stesso Python 3.11 del pacchetto (stessa ABI dei file .pyd).
@@ -143,17 +166,24 @@ def _prepara_eseguibile():
         pass
 
 
-# Solo per lo script: se Thonny usa un altro Python (per esempio quello di sistema,
-# 3.12 con PyTorch 2.11), le librerie di ACE-Step non sono compatibili. Meglio
+# Solo per lo script (e su Linux per musica_ia.pyc): se si usa un altro Python (per
+# esempio quello di sistema), le librerie di ACE-Step non sono compatibili.
+# Windows: confronto la cartella di python.exe. Linux: l'eseguibile sta in python/bin,
+# quindi confronto la cartella di installazione (sys.prefix). Meglio
 # fermarsi subito con un messaggio chiaro che arrivare a un errore oscuro più avanti.
 def _controlla_interprete():
     """Il programma funziona solo con il Python del pacchetto di ACE-Step."""
-    attuale = os.path.normcase(os.path.dirname(os.path.abspath(sys.executable)))
-    if attuale == os.path.normcase(CARTELLA_PYTHON):
-        return
+    if WINDOWS:
+        attuale = os.path.normcase(os.path.dirname(os.path.abspath(sys.executable)))
+        if attuale == os.path.normcase(CARTELLA_PYTHON):
+            return
+    else:
+        # Su Linux l'eseguibile sta in python/bin: confronto la cartella di installazione
+        if os.path.realpath(sys.prefix) == os.path.realpath(CARTELLA_PYTHON):
+            return
     testo = ("Interprete Python sbagliato.\n\n"
              f"In uso:   {sys.executable}  (Python {sys.version.split()[0]})\n"
-             f"Corretto: {os.path.join(CARTELLA_PYTHON, 'python.exe')}\n\n"
+             f"Corretto: {PYTHON_CORRETTO}\n\n"
              "In Thonny: Strumenti > Opzioni... > scheda Interprete > campo 'Eseguibile Python'.")
     print(testo)
     try:
@@ -199,7 +229,7 @@ try:
     import torch
 
     from PySide6.QtCore import Qt, QObject, QThread, QTimer, QUrl, Signal, Slot
-    from PySide6.QtGui import QFont, QAction, QDesktopServices
+    from PySide6.QtGui import QFont, QFontDatabase, QAction, QDesktopServices
     from PySide6.QtWidgets import (
         QApplication, QMainWindow, QWidget, QLabel, QPushButton, QComboBox, QSpinBox,
         QPlainTextEdit, QCheckBox, QGroupBox, QGridLayout, QHBoxLayout, QVBoxLayout,
@@ -207,13 +237,18 @@ try:
         QSlider, QFileDialog, QMessageBox
     )
 except Exception:
-    _errore_avvio("Caricamento delle librerie non riuscito.\n\n"
-                  f"Cartella di ACE-Step: {CARTELLA_ACESTEP}\n\n" + traceback.format_exc())
+    _dettaglio = traceback.format_exc()
+    _suggerimento = ""
+    if not WINDOWS and "PortAudio" in _dettaglio:
+        _suggerimento = ("Manca la libreria di sistema PortAudio, che serve per ascoltare i brani.\n"
+                         "Rimedio: installare il pacchetto libportaudio2.\n\n")
+    _errore_avvio("Caricamento delle librerie non riuscito.\n\n" + _suggerimento +
+                  f"Cartella di ACE-Step: {CARTELLA_ACESTEP}\n\n" + _dettaglio)
 
 # =============================================================================
 #  COSTANTI
 # =============================================================================
-VERSIONE = "1.3"
+VERSIONE = "1.4"
 
 # Repository Hugging Face
 # Repository Hugging Face da cui si scaricano i modelli.
@@ -337,7 +372,8 @@ def scrivi_pcm16(percorso, tensore, sr):
     return picco, tagliati
 
 
-# Struttura di Windows per GlobalMemoryStatusEx (kernel32).
+# MEMORIA DISPONIBILE PER IL PROGRAMMA
+# Windows: struttura per GlobalMemoryStatusEx (kernel32).
 #  ullTotalPageFile / ullAvailPageFile = memoria IMPEGNABILE (RAM + file di paging):
 #  è il limite che, superato, produce l'errore 1455 "file di paging troppo piccolo".
 class _MEMORYSTATUSEX(ctypes.Structure):
@@ -348,21 +384,48 @@ class _MEMORYSTATUSEX(ctypes.Structure):
                 ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
 
 
+# Linux: /proc/meminfo dà i valori in kB; li converto in byte.
+def _meminfo_linux():
+    """Valori di /proc/meminfo in byte."""
+    valori = {}
+    with open("/proc/meminfo", encoding="ascii") as f:
+        for riga in f:
+            nome, _, resto = riga.partition(":")
+            parti = resto.split()
+            if parti:
+                valori[nome] = int(parti[0]) * (1024 if len(parti) > 1 else 1)
+    return valori
+
+
 def memoria_impegnabile():
-    """Restituisce (limite, disponibile) della memoria impegnabile di Windows (RAM + file di paging)."""
+    """Restituisce (limite, disponibile) della memoria che il programma può occupare.
+
+    Windows: memoria impegnabile (RAM + file di paging), GlobalMemoryStatusEx.
+    Linux: RAM + swap; disponibile = MemAvailable + SwapFree. Con l'impostazione normale
+    del kernel (overcommit 0) il limite CommitLimit non viene applicato, quindi il dato
+    che conta è la memoria realmente utilizzabile."""
     try:
-        stato = _MEMORYSTATUSEX()
-        stato.dwLength = ctypes.sizeof(_MEMORYSTATUSEX)
-        ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stato))
-        return stato.ullTotalPageFile, stato.ullAvailPageFile
+        if WINDOWS:
+            stato = _MEMORYSTATUSEX()
+            stato.dwLength = ctypes.sizeof(_MEMORYSTATUSEX)
+            ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stato))
+            return stato.ullTotalPageFile, stato.ullAvailPageFile
+        m = _meminfo_linux()
+        return (m.get("MemTotal", 0) + m.get("SwapTotal", 0),
+                m.get("MemAvailable", 0) + m.get("SwapFree", 0))
     except Exception:
         return 0, 0
 
 
-# Una riga con VRAM (da PyTorch), RAM in uso (da psutil) e memoria impegnata (Windows).
+# Nome della memoria controllata, usato nel registro e nei messaggi di errore
+NOME_MEMORIA = "memoria impegnabile (RAM + file di paging)" if WINDOWS else "RAM + swap"
+
+
+# Una riga con VRAM (da PyTorch), RAM in uso (da psutil) e memoria impegnata (Windows)
+# oppure RAM + swap (Linux).
 # È la riga mostrata in fondo alla finestra e ripetuta nel registro prima e dopo ogni fase.
 def stato_memoria():
-    """Riga di testo con VRAM, RAM in uso e memoria impegnata."""
+    """Riga di testo con VRAM, RAM in uso e memoria impegnata (Windows) o RAM + swap (Linux)."""
     try:
         libera, totale = torch.cuda.mem_get_info()
         vram = f"VRAM {gb(totale - libera)} / {gb(totale)}"
@@ -370,8 +433,57 @@ def stato_memoria():
         vram = "VRAM n.d."
     ram = psutil.virtual_memory()
     limite, disponibile = memoria_impegnabile()
-    impegnata = f"Impegnata {gb(limite - disponibile)} / {gb(limite)}" if limite else "Impegnata n.d."
+    etichetta = "Impegnata" if WINDOWS else "RAM + swap in uso"
+    impegnata = f"{etichetta} {gb(limite - disponibile)} / {gb(limite)}" if limite else f"{etichetta} n.d."
     return f"{vram} | RAM in uso {gb(ram.used)} / {gb(ram.total)} | {impegnata}"
+
+
+# Versione del driver NVIDIA, scritta nel registro all'avvio. Su Windows CREATE_NO_WINDOW
+# evita che si apra per un attimo una finestra di console.
+def driver_nvidia():
+    """Versione del driver NVIDIA letta con nvidia-smi (stringa vuota se non disponibile)."""
+    try:
+        opzioni = {"creationflags": 0x08000000} if WINDOWS else {}   # CREATE_NO_WINDOW
+        r = subprocess.run(["nvidia-smi", "--query-gpu=driver_version", "--format=csv,noheader"],
+                           capture_output=True, text=True, timeout=10, **opzioni)
+        return r.stdout.strip().splitlines()[0] if r.returncode == 0 and r.stdout.strip() else ""
+    except Exception:
+        return ""
+
+
+# Solo Linux: la voce "Generatore di musica IA" nel menu di Mint (Audio e video).
+def voce_menu_linux():
+    """Linux: crea o aggiorna la voce del programma nel menu (~/.local/share/applications).
+
+    Il percorso del lanciatore va scritto per intero nella voce di menu: la aggiorno a ogni
+    avvio, così resta giusta anche se la cartella MusicaIA viene spostata.
+    Restituisce il testo da scrivere nel registro (vuoto se non c'è niente da fare)."""
+    lanciatore = os.path.join(CARTELLA_PROGRAMMA, "MusicaIA")
+    if WINDOWS or not os.path.isfile(lanciatore):
+        return ""
+    cartella = os.path.join(os.path.expanduser("~"), ".local", "share", "applications")
+    file_voce = os.path.join(cartella, "musica-ia.desktop")
+    icona = os.path.join(CARTELLA_PROGRAMMA, "icona.png")
+    contenuto = ("[Desktop Entry]\n"
+                 "Type=Application\n"
+                 "Name=Generatore di musica IA\n"
+                 "Comment=Musica con voce da prompt con ACE-Step 1.5 - LTZ\n"
+                 f"Exec=\"{lanciatore}\"\n"
+                 f"Path={CARTELLA_PROGRAMMA}\n"
+                 f"Icon={icona if os.path.isfile(icona) else 'audio-x-generic'}\n"
+                 "Terminal=false\n"
+                 "Categories=AudioVideo;Audio;\n")
+    try:
+        if os.path.isfile(file_voce):
+            with open(file_voce, encoding="utf-8") as f:
+                if f.read() == contenuto:
+                    return ""
+        os.makedirs(cartella, exist_ok=True)
+        with open(file_voce, "w", encoding="utf-8") as f:
+            f.write(contenuto)
+        return f"Voce di menu aggiornata: {file_voce} (punta a {lanciatore})"
+    except Exception as e:
+        return f"ATTENZIONE: voce di menu non scritta ({e})"
 
 
 # ---------------------------------------------------------------------------
@@ -697,8 +809,9 @@ class Motore(QObject):
     #  0. Configurazione: ACE-Step sceglie la fascia in base alla memoria video e decide
     #     offload in RAM, quantizzazione INT8, compilazione e modello linguistico.
     #  1. File: verifica ed eventuale download.
-    #  2. Memoria impegnabile: se Windows non ha abbastanza RAM + file di paging, si ferma
-    #     qui con i numeri, invece di cadere a metà con l'errore 1455.
+    #  2. Memoria: se non c'è abbastanza memoria (Windows: RAM + file di paging, Linux:
+    #     RAM + swap), si ferma qui con i numeri, invece di cadere a metà (su Windows
+    #     con l'errore 1455).
     #  3. Caricamento a fasi del modello musicale (initialize_service di ACE-Step).
     #  4. Modello linguistico, una sola volta: resta in memoria anche se si cambia modello.
     @Slot(str)
@@ -760,17 +873,23 @@ class Motore(QObject):
                 da_caricare = sum(v["dimensione"] for v in pesi)
                 richiesta = da_caricare + (MARGINE_RUNTIME if primo_caricamento else 0)
                 limite, disponibile = memoria_impegnabile()
-                self.log(f"Memoria impegnabile: limite {gb(limite)} (RAM + file di paging), "
+                self.log(f"Memoria, {NOME_MEMORIA}: totale {gb(limite)}, "
                          f"disponibile {gb(disponibile)}, richiesta stimata {gb(richiesta)} "
                          f"(pesi {gb(da_caricare)}"
                          f"{' + circa 3 GB per PyTorch e CUDA' if primo_caricamento else ''}).")
                 if limite and disponibile < richiesta:
+                    if WINDOWS:
+                        rimedio = (f"Limite attuale di Windows (RAM + file di paging): {gb(limite)}.\n"
+                                   "Rimedio: aumentare il file di paging (Sistema > Impostazioni di sistema "
+                                   "avanzate > Prestazioni > Avanzate > Memoria virtuale) e riavviare il PC.")
+                    else:
+                        rimedio = (f"Totale attuale (RAM + swap): {gb(limite)}.\n"
+                                   "Rimedio: chiudere altri programmi oppure aumentare la dimensione "
+                                   "della swap (in Linux Mint il file /swapfile).")
                     self.caricato.emit(False,
-                        f"Memoria impegnabile insufficiente.\n"
+                        f"Memoria insufficiente ({NOME_MEMORIA}).\n"
                         f"Disponibile: {gb(disponibile)}. Richiesta stimata: {gb(richiesta)}.\n"
-                        f"Limite attuale di Windows (RAM + file di paging): {gb(limite)}.\n"
-                        f"Rimedio: aumentare il file di paging (Sistema > Impostazioni di sistema avanzate > "
-                        f"Prestazioni > Avanzate > Memoria virtuale) e riavviare il PC.", {})
+                        + rimedio, {})
                     return
 
             # 3. Caricamento a fasi
@@ -1117,8 +1236,27 @@ class Finestra(QMainWindow):
 
         self.scrivi_log(f"Generatore di musica IA {VERSIONE} "
                         f"({'eseguibile ' + sys.executable if ESEGUIBILE else 'script ' + os.path.abspath(__file__)})")
+        if WINDOWS:
+            sistema = f"Windows {platform.version()}"
+        else:
+            try:
+                sistema = platform.freedesktop_os_release().get("PRETTY_NAME", "Linux")
+            except Exception:
+                sistema = "Linux"
+            sistema += f", kernel {platform.release()}, glibc {platform.libc_ver()[1]}"
+        self.scrivi_log(f"Sistema: {sistema}")
+        driver = driver_nvidia()
         self.scrivi_log(f"Python {sys.version.split()[0]}, PyTorch {torch.__version__}, "
-                        f"CUDA {torch.version.cuda}")
+                        f"CUDA {torch.version.cuda}, driver NVIDIA {driver or 'non rilevato (nvidia-smi)'}")
+        try:
+            uscita = sounddevice.query_devices(kind="output")
+            self.scrivi_log(f"Uscita audio: {uscita['name']}, {uscita['default_samplerate']:.0f} Hz "
+                            f"(PortAudio {sounddevice.get_portaudio_version()[1]})")
+        except Exception as e:
+            self.scrivi_log(f"ATTENZIONE: nessuna uscita audio utilizzabile ({e})")
+        voce = voce_menu_linux()
+        if voce:
+            self.scrivi_log(voce)
         self.scrivi_log(f"Modelli in: {CARTELLA_MODELLI}")
         self.scrivi_log(f"Brani in:   {CARTELLA_BRANI}")
         self.scrivi_log(f"Memoria all'avvio: {stato_memoria()}")
@@ -1298,7 +1436,12 @@ class Finestra(QMainWindow):
         self.registro = QPlainTextEdit()
         self.registro.setReadOnly(True)
         self.registro.setMaximumBlockCount(5000)
-        self.registro.setFont(QFont("Consolas", 10))
+        if WINDOWS:
+            fisso = QFont("Consolas", 10)
+        else:
+            fisso = QFontDatabase.systemFont(QFontDatabase.FixedFont)
+            fisso.setPointSize(10)
+        self.registro.setFont(fisso)
         destra.addWidget(self.registro, 3)
 
         # ---- in basso, a tutta larghezza: stato ----
